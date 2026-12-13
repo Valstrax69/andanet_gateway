@@ -5,7 +5,7 @@ on:
     branches: [dev, main]
   push:
     branches: [main]
-    tags: ["ep2", "ep3"]
+    tags: ["ep2", "ep3", "eft"]
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/gateway
@@ -48,3 +48,41 @@ jobs:
           push: ${{ github.event_name == 'push' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+  # Tercera etapa: despliegue a la EC2 (EFT 2.4).
+  #
+  # Este repositorio es distinto de los otros tres: ademas de la imagen del
+  # gateway, aporta archivos que Compose monta desde el disco (Caddyfile,
+  # compose.yaml y compose.nube.yaml). Por eso el despliegue parte con un git
+  # pull en la carpeta de la EC2: si solo se bajara la imagen, un cambio en el
+  # Caddyfile o en el compose no llegaria nunca al servidor.
+  deploy:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comprobar que hay credenciales de despliegue
+        id: cred
+        run: |
+          if [ -z "${{ secrets.EC2_HOST }}" ] || [ -z "${{ secrets.EC2_PATH }}" ]; then
+            echo "listo=no" >> $GITHUB_OUTPUT
+            echo "::warning::Faltan EC2_HOST o EC2_PATH: se omite el despliegue"
+          else
+            echo "listo=si" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Desplegar gateway y Caddy en la EC2
+        if: steps.cred.outputs.listo == 'si'
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            set -e
+            cd ${{ secrets.EC2_PATH }}
+            git fetch origin
+            git checkout ${{ github.sha }} -- Caddyfile nginx.conf compose.yaml compose.nube.yaml
+            docker compose pull gateway
+            docker compose up -d --no-deps gateway caddy
+            docker compose ps
